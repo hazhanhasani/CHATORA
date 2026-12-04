@@ -41,6 +41,9 @@ internal class ChatApi(context: android.content.Context) {
     var userProfile by mutableStateOf<JSONObject?>(null); private set
     private var profileCall: Call? = null
     var registering by mutableStateOf(false); private set
+    var recoveryCode by mutableStateOf<String?>(null); private set
+    private var recoveryCall: Call? = null
+    var recovering by mutableStateOf(false); private set
     var state by mutableStateOf("idle"); private set
     var error by mutableStateOf(""); private set
     var peerAlias by mutableStateOf(""); private set
@@ -51,6 +54,7 @@ internal class ChatApi(context: android.content.Context) {
 
     private fun explain(code: String): String = when(code) {
         "unauthorized" -> "نشست معتبر نیست."
+        "invalid_recovery_code" -> "کد بازیابی معتبر نیست."
         "invalid_profile" -> "اطلاعات پروفایل را بررسی کنید."
         "age_verification_required" -> "برای شروع چت، ابتدا باید سن شما تأیید شود."
         "upgrade_required" -> "برای ادامه، چتورا را به‌روزرسانی کنید."
@@ -64,7 +68,7 @@ internal class ChatApi(context: android.content.Context) {
 
     private fun requestError(response: Response): String {
         val code = runCatching { JSONObject(response.body?.string().orEmpty()).optString("error") }.getOrDefault("")
-        return explain(if (response.code == 401) "unauthorized" else code)
+        return explain(code.ifBlank { if (response.code == 401) "unauthorized" else "" })
     }
 
     fun refreshProfile() {
@@ -99,11 +103,25 @@ internal class ChatApi(context: android.content.Context) {
 
     fun register(alias: String, age: Int, gender: String, city: String, interests: String, adult: Boolean, rules: Boolean, success: () -> Unit) {
         if (closed || registering || signedIn || !adult || !rules) return
-        error = ""; registering = true
         val data = JSONObject().put("alias",alias).put("age",age).put("gender",gender)
             .put("city",city).put("interests",interests.replace('،', ',')).put("adultConfirmed",adult).put("rulesAccepted",rules)
         val req = Request.Builder().url("$BASE/v1/guest/register")
             .post(data.toString().toRequestBody(JSON_TYPE)).build()
+        openSession(req, success)
+    }
+
+    fun restore(code: String, success: () -> Unit) {
+        if (closed || registering || signedIn) return
+        val normalized = code.filterNot { it == ' ' || it == '-' }.lowercase(java.util.Locale.ROOT)
+        if (!normalized.matches(Regex("[a-f0-9]{48}"))) { error=explain("invalid_recovery_code"); return }
+        val payload = JSONObject().put("code", normalized)
+        val req = Request.Builder().url("$BASE/v1/account/restore")
+            .post(payload.toString().toRequestBody(JSON_TYPE)).build()
+        openSession(req, success)
+    }
+
+    private fun openSession(req: Request, success: () -> Unit) {
+        error=""; registering=true
         val call = http.newCall(req)
         registration = call
         call.enqueue(object : Callback {
@@ -112,23 +130,57 @@ internal class ChatApi(context: android.content.Context) {
             }
             override fun onResponse(call: Call, response: Response) {
                 val result = response.use {
-                    if (!it.isSuccessful) null to requestError(it)
-                    else {
-                        val t = runCatching { JSONObject(it.body?.string().orEmpty()).getString("token") }.getOrNull()
-                        if (t != null && t.matches(Regex("[a-f0-9]{64}"))) t to "" else null to explain("")
+                    if (!it.isSuccessful) Triple(null, null, requestError(it)) else {
+                        val payload = runCatching { JSONObject(it.body?.string().orEmpty()) }.getOrNull()
+                        val t = payload?.optString("token")?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+                        val code = payload?.optString("recoveryCode")?.takeIf { it.matches(Regex("[a-f0-9]{48}")) }
+                        Triple(t, code, if (t == null) explain("") else "")
                     }
                 }
                 main.post {
                     if (!closed && registration === call) {
                         registration=null; registering=false
-                        token=result.first; error=result.second
+                        token=result.first; error=result.third
                         signedIn=token!=null
                         if (signedIn) {
                             token?.let { if (!store.write(it)) error="ذخیرهٔ امن نشست روی این گوشی ممکن نشد." }
+                            recoveryCode=result.second
                             success(); refreshProfile()
                         }
                     }
                 }
+            }
+        })
+    }
+
+    fun clearRecoveryCode() { recoveryCode=null }
+
+    fun createRecoveryCode() {
+        val bearer = token ?: return
+        if (closed || recovering) return
+        recovering=true; error=""
+        val req=Request.Builder().url("$BASE/v1/account/recovery-code")
+            .header("Authorization","Bearer $bearer").post("{}".toRequestBody(JSON_TYPE)).build()
+        val call=http.newCall(req)
+        recoveryCall=call
+        call.enqueue(object : Callback {
+            private fun complete(code: String?, failure: String) {
+                main.post {
+                    if (!closed && recoveryCall === call && token == bearer) {
+                        recoveryCall=null; recovering=false; recoveryCode=code; error=failure
+                    }
+                }
+            }
+            override fun onFailure(call: Call, e: IOException) = complete(null, explain(""))
+            override fun onResponse(call: Call, response: Response) {
+                val result=response.use {
+                    if (!it.isSuccessful) null to requestError(it) else {
+                        val code=runCatching { JSONObject(it.body?.string().orEmpty()).getString("recoveryCode") }
+                            .getOrNull()?.takeIf { it.matches(Regex("[a-f0-9]{48}")) }
+                        code to if(code==null) explain("") else ""
+                    }
+                }
+                complete(result.first,result.second)
             }
         })
     }
@@ -218,6 +270,7 @@ internal class ChatApi(context: android.content.Context) {
         stop(); messages.clear(); error=""
         val bearer=token
         token=null; signedIn=false; verified=false; userProfile=null; store.clear()
+        recoveryCall?.cancel(); recoveryCall=null; recoveryCode=null; recovering=false
         profileCall?.cancel(); profileCall=null
         if (bearer!=null) {
             val req=Request.Builder().url("$BASE/v1/logout").header("Authorization","Bearer $bearer")
@@ -230,7 +283,7 @@ internal class ChatApi(context: android.content.Context) {
     }
 
     fun dispose() {
-        closed=true; registration?.cancel(); registration=null; profileCall?.cancel(); profileCall=null
+        closed=true; registration?.cancel(); registration=null; profileCall?.cancel(); profileCall=null; recoveryCall?.cancel(); recoveryCall=null; recoveryCode=null
         stop(); token=null; signedIn=false; messages.clear()
         main.removeCallbacksAndMessages(null)
     }

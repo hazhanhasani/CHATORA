@@ -1,4 +1,4 @@
-// CHATORA closed technical preview. No public registration or payments.
+// CHATORA passwordless accounts and independently age-verified chat.
 const TTL = 7 * 86400;
 const encoder = new TextEncoder();
 const now = () => Math.floor(Date.now()/1000);
@@ -8,6 +8,8 @@ const clean = (x,max) => typeof x === "string" ? x.trim().slice(0,max) : "";
 const hex = b => Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,"0")).join("");
 const hash = async s => hex(await crypto.subtle.digest("SHA-256",encoder.encode(s)));
 const token = () => hex(crypto.getRandomValues(new Uint8Array(32)));
+const recoveryCode = () => hex(crypto.getRandomValues(new Uint8Array(24)));
+const recoveryHash = raw => hash("chatora-account-recovery-v1:" + raw);
 async function secretOK(input,secret) {
   if(typeof secret!=="string"||secret.length<32||typeof input!=="string"||input.length>256) return false;
   const a=await hash(input), b=await hash(secret); let d=0;
@@ -43,8 +45,9 @@ export default {async fetch(req,env){
   try {
     if((path==="/"||path==="/health")&&method==="GET"){
       const row=await env.DB.prepare("SELECT version FROM schema_versions ORDER BY version DESC LIMIT 1").first();
+      const recovery=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='account_recovery'").first();
       const doResponse=await hub(env).fetch("https://internal/health");
-      return json({service:"CHATORA",version:"0.2.0",mode:"passwordless-registration",database:row?.version===2?"ready":"not_ready",realtime:doResponse.ok?"ready":"not_ready"},row?.version===2&&doResponse.ok?200:503);
+      return json({service:"CHATORA",version:"0.3.0",mode:"passwordless-registration",accountRecovery:recovery?"ready":"not_ready",database:row?.version===2?"ready":"not_ready",realtime:doResponse.ok?"ready":"not_ready"},row?.version===2&&doResponse.ok?200:503);
     }
     // Guest registration is passwordless; chat requires independently verified adult status.
     if(path==="/v1/guest/register"&&method==="POST"){
@@ -52,11 +55,23 @@ export default {async fetch(req,env){
       const limit=await env.ENROLL_LIMIT.limit({key:ip});if(!limit.success)return err("rate_limited",429);
       const b=await body(req),alias=clean(b.alias,24),age=Number(b.age),gender=b.gender;
       if(b.adultConfirmed!==true||b.rulesAccepted!==true||!alias||!Number.isInteger(age)||age<18||age>120||!validGender(gender))return err("invalid_profile");
-      const id=crypto.randomUUID(),raw=token(),h=await hash(raw),created=now(),expires=created+90*86400;
+      const id=crypto.randomUUID(),raw=token(),code=recoveryCode(),h=await hash(raw),rh=await recoveryHash(code),created=now(),expires=created+90*86400;
       await env.DB.batch([
         env.DB.prepare("INSERT INTO users(id,alias,age,gender,city,interests,created_at,account_kind,age_verified) VALUES(?,?,?,?,?,?,?,'guest',0)").bind(id,alias,age,gender,clean(b.city,40),clean(b.interests,160),created),
-        env.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind(h,id,expires)
-      ]);return json({token:raw,expiresAt:expires,userId:id,ageVerified:false},201);
+        env.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind(h,id,expires),
+        env.DB.prepare("INSERT INTO account_recovery(user_id,code_hash,created_at) VALUES(?,?,?)").bind(id,rh,created)
+      ]);return json({token:raw,recoveryCode:code,expiresAt:expires,userId:id,ageVerified:false},201);
+    }
+    if(path==="/v1/account/restore"&&method==="POST"){
+      const ip=req.headers.get("CF-Connecting-IP");if(!ip||!env.ENROLL_LIMIT)return err("service_unavailable",503);
+      const limit=await env.ENROLL_LIMIT.limit({key:"restore:"+ip});if(!limit.success)return err("rate_limited",429);
+      const b=await body(req);
+      const code=typeof b.code==="string"&&b.code.length<=96?b.code.replace(/[ -]/g,"").toLowerCase():"";
+      if(!/^[a-f0-9]{48}$/.test(code))return err("invalid_recovery_code",401);
+      const raw=token(),h=await hash(raw),rh=await recoveryHash(code),expires=now()+90*86400;
+      const r=await env.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) SELECT ?,u.id,? FROM account_recovery r JOIN users u ON u.id=r.user_id WHERE r.code_hash=? AND u.account_kind='guest' AND u.banned=0 AND u.age>=18").bind(h,expires,rh).run();
+      if(r.meta.changes!==1)return err("invalid_recovery_code",401);
+      return json({token:raw,expiresAt:expires});
     }
     if(path==="/v1/admin/pending-adults"&&method==="GET"){
       if(!await secretOK(req.headers.get("X-Admin-Key"),env.ADMIN_ACCESS_KEY))return err("unauthorized",401);
@@ -83,6 +98,14 @@ export default {async fetch(req,env){
     if(!path.startsWith("/v1/"))return err("not_found",404);
     const a=await auth(req,env);if(!a)return err("unauthorized",401);
     if(path==="/v1/me"&&method==="GET")return json({profile:a.user});
+    if(path==="/v1/account/recovery-code"&&method==="POST"){
+      if(a.user.account_kind!=="guest")return err("upgrade_required",426);
+      const ip=req.headers.get("CF-Connecting-IP");if(!ip||!env.ENROLL_LIMIT)return err("service_unavailable",503);
+      const limit=await env.ENROLL_LIMIT.limit({key:"rotate:"+a.user.id});if(!limit.success)return err("rate_limited",429);
+      const code=recoveryCode(),rh=await recoveryHash(code);
+      await env.DB.prepare("INSERT INTO account_recovery(user_id,code_hash,created_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET code_hash=excluded.code_hash,created_at=excluded.created_at").bind(a.user.id,rh,now()).run();
+      return json({recoveryCode:code});
+    }
     if(path==="/v1/logout"&&method==="POST"){
       await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?").bind(a.h).run();
       await hub(env,a.user.account_kind).fetch("https://internal/revoke",{method:"POST",body:a.user.id});return json({ok:true});

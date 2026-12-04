@@ -26,6 +26,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 
 private val Purple = Color(0xFF6C3BFF)
@@ -61,6 +63,8 @@ private fun Chatora() {
     var adult by remember { mutableStateOf(false) }
     var alias by remember { mutableStateOf("") }
     var rules by rememberSaveable { mutableStateOf(false) }
+    var restoreCode by remember { mutableStateOf("") }
+    var replaceCode by remember { mutableStateOf(false) }
     var profileAge by remember { mutableStateOf("") }
     var profileGender by remember { mutableStateOf("آقا") }
     var profileCity by remember { mutableStateOf("") }
@@ -81,16 +85,45 @@ private fun Chatora() {
     val effectiveAlias = api.userProfile?.optString("alias")?.ifBlank { alias } ?: alias
     LaunchedEffect(api) { api.refreshProfile() }
     LaunchedEffect(api.signedIn) {
-        if (!api.signedIn && page !in listOf("خوش‌آمد","ثبت‌نام")) page="خوش‌آمد"
+        if (!api.signedIn && page !in listOf("خوش‌آمد","ثبت‌نام","ورود")) page="خوش‌آمد"
     }
-    val onboard = page == "خوش‌آمد" || page == "ثبت‌نام"
+    val onboard = page in listOf("خوش‌آمد","ثبت‌نام","ورود")
     BackHandler(enabled = page != "خانه" && page != "خوش‌آمد") {
-        if (!api.registering) navigate(if (page == "ثبت‌نام") "خوش‌آمد" else "خانه")
+        if (!api.registering) { restoreCode=""; navigate(if (onboard) "خوش‌آمد" else "خانه") }
     }
     val colors = if (dark) darkColorScheme(primary = Color(0xFFBDA9FF), secondary = Mint, background = Navy, surface = Color(0xFF211F38), onSurface = Ice)
         else lightColorScheme(primary = Purple, secondary = Color(0xFF007D6E), background = Ice, surface = Color.White, onSurface = Navy)
     MaterialTheme(colorScheme = colors) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            api.recoveryCode?.let { code ->
+                var saved by remember(code) { mutableStateOf(false) }
+                AlertDialog(
+                    onDismissRequest = {},
+                    properties = androidx.compose.ui.window.DialogProperties(dismissOnBackPress=false, dismissOnClickOutside=false,
+                        securePolicy=androidx.compose.ui.window.SecureFlagPolicy.SecureOn),
+                    title = { Text("کد بازیابی حساب") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("این کد را در جایی امن خارج از چتورا نگه دار. بعد از حذف برنامه یا تعویض گوشی، فقط با این کد می‌توانی به همین حساب برگردی. با کسی به اشتراک نگذار.")
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                SelectionContainer { Text(code.chunked(8).joinToString("-"), fontWeight=FontWeight.Bold) }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked=saved,onCheckedChange={saved=it})
+                                Text("کد را ذخیره کردم")
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick={api.clearRecoveryCode()},enabled=saved){Text("ادامه")} }
+                )
+            }
+            if (replaceCode) AlertDialog(
+                onDismissRequest={replaceCode=false},
+                title={Text("ساخت کد بازیابی جدید؟")},
+                text={Text("اگر قبلاً کد بازیابی گرفتی، با ساخت کد جدید، کد قبلی دیگر کار نمی‌کند.")},
+                confirmButton={TextButton(onClick={replaceCode=false;api.createRecoveryCode()}){Text("ساخت کد")}},
+                dismissButton={TextButton(onClick={replaceCode=false}){Text("انصراف")}}
+            )
             Scaffold(
                 containerColor = colors.background,
                 bottomBar = {
@@ -136,12 +169,27 @@ private fun Chatora() {
                                     Checkbox(checked = adult, onCheckedChange = { adult = it })
                                     Text("۱۸ سال یا بیشتر دارم")
                                 }
-                                Button(onClick = { page = "ثبت‌نام" }, enabled = adult, modifier = Modifier.fillMaxWidth()) { Text("ساخت حساب بدون رمز") }
+                                Button(onClick = { page = "ثبت‌نام" }, enabled = adult, modifier = Modifier.fillMaxWidth()) { Text("ثبت‌نام بدون رمز") }
+                                OutlinedButton(onClick = { navigate("ورود") }, modifier = Modifier.fillMaxWidth()) { Text("ورود به حساب قبلی") }
                                 Text("این تأیید جایگزین احراز سن واقعی نیست.")
                             }
                         }
+                        "ورود" -> {
+                            Text("ورود به حساب قبلی", style = MaterialTheme.typography.headlineSmall)
+                            Text("کد بازیابی‌ای را که موقع ثبت‌نام یا در پروفایل ذخیره کردی وارد کن.")
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                OutlinedTextField(restoreCode, { restoreCode=it.take(96) },
+                                    label={ Text("کد بازیابی") }, singleLine=true,
+                                    visualTransformation=PasswordVisualTransformation(),
+                                    modifier=Modifier.fillMaxWidth(), enabled=!api.registering)
+                            }
+                            Button(onClick={api.restore(restoreCode){restoreCode="";page="خانه"}},
+                                enabled=!api.registering && restoreCode.isNotBlank(),
+                                modifier=Modifier.fillMaxWidth()) { Text(if(api.registering) "در حال ورود…" else "ورود") }
+                            TextButton(onClick={restoreCode="";navigate("خوش‌آمد")},enabled=!api.registering) { Text("بازگشت") }
+                        }
                         "ثبت‌نام" -> {
-                            Text("ساخت حساب", style = MaterialTheme.typography.headlineSmall)
+                            Text("ثبت‌نام", style = MaterialTheme.typography.headlineSmall)
                             Text("برای حفظ حریم خصوصی از نام مستعار استفاده کنید. برای شروع چت، سن شما باید جداگانه تأیید شود.")
                             OutlinedTextField(alias, { alias = it.take(24) }, label = { Text("نام مستعار") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !api.registering)
                             OutlinedTextField(profileAge, { profileAge=it.take(3) }, label = { Text("سن (۱۸+)") }, singleLine=true, keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number), modifier=Modifier.fillMaxWidth(), enabled=!api.registering)
@@ -284,7 +332,8 @@ private fun Chatora() {
                             Text("سن: "+(api.userProfile?.optString("age") ?: profileAge))
                             Text("تغییر پروفایل در این نسخه فعال نیست.")
                             Row(verticalAlignment = Alignment.CenterVertically) { Text("حالت تاریک", Modifier.weight(1f)); Switch(dark, { dark = it }) }
-                            Text("این حساب به همین دستگاه وابسته است. پس از خروج، حساب مهمان قابل بازیابی نیست.")
+                            Text("قبل از حذف برنامه یا خروج، مطمئن شو کد بازیابی را بیرون از چتورا ذخیره کرده‌ای.")
+                            OutlinedButton(onClick={replaceCode=true},enabled=!api.recovering){Text(if(api.recovering) "در حال ساخت…" else "ساخت کد بازیابی")}
                             OutlinedButton(onClick = { api.logout(); alias=""; adult=false; ghost=false; city=""; interest=""; rules=false; profileAge=""; profileCity=""; profileInterests=""; page="خوش‌آمد" }) { Text("خروج از نشست") }
                         }
                         "فروشگاه" -> {

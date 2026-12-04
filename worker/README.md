@@ -21,3 +21,9 @@ After ready, send {"type":"queue","gender":"any","minAge":18,"maxAge":120,"ghost
 
 ## Release blockers
 Public auth, verified age assurance, privacy and deletion flow, moderation evidence/appeals, recovery, rate limiting, load tests, admin web UI, full Android integration, friends, coins, VIP, referrals, FCM, public rooms, games, AI, image and voice are not complete. R2 is not enabled on the account; activate only with owner approval. Do not release to real users until safety controls and data handling are implemented and tested.
+
+## Account recovery
+Apply the additive `migrations/0003_account_recovery.sql` before updating the Worker. It creates a separate table of domain-separated hashes; raw codes are never stored. Keep the existing D1, Durable Object, enrollment rate limit, and secrets attached. `GET /health` reports `accountRecovery: ready` after deployment.
+- A successful `POST /v1/guest/register` now returns a private `recoveryCode` alongside the normal bearer token.
+- `POST /v1/account/restore` accepts JSON `{ "code": "..." }`, issues a fresh session for the same non-banned account and keeps its age-verification status.
+- Signed-in guest accounts can call `POST /v1/account/recovery-code` to replace their code. It invalidates the prior recovery code without deleting the profile or revoking existing sessions.

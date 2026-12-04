@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val buildNumber = providers.gradleProperty("chatoraVersionCode").map(String::toInt).orElse(5)
+
 android {
     namespace = "com.chatora.app"
     compileSdk = 35
@@ -10,8 +12,8 @@ android {
         applicationId = "com.chatora.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = providers.gradleProperty("chatoraVersionCode").orNull?.toInt() ?: 1
-        versionName = "1.0.0"
+        versionCode = buildNumber.get()
+        versionName = "1.0.${(buildNumber.get() - 5).coerceAtLeast(0)}"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

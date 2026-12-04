@@ -33,6 +33,7 @@ internal class ChatApi {
     private var registration: Call? = null
     private var socket: WebSocket? = null
     private var generation = 0
+    private var actionId = 0
     private var closed = false
     var signedIn by mutableStateOf(false); private set
     var registering by mutableStateOf(false); private set
@@ -158,8 +159,9 @@ internal class ChatApi {
         if (socket?.send(data.toString())!=true) { error=explain(""); return false }
         actionPending=true
         val gen=generation
+        val id=++actionId
         main.postDelayed({
-            if (!closed && gen==generation && actionPending) {
+            if (!closed && gen==generation && id==actionId && actionPending) {
                 actionPending=false; error="پاسخ سرور دریافت نشد؛ وضعیت اتصال را بررسی کنید."
             }
         }, 12000)

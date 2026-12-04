@@ -10,7 +10,7 @@ Persian RTL Android anonymous chat app for adults (18+).
 Android Kotlin / Compose; Cloudflare Workers + Durable Objects + D1; R2 for media; FCM notifications; GitHub Actions for builds.
 
 ## Current milestone
-Offline UI prototype. No live chat, authentication, payment or server is deployed. Do not enter real personal data. Age assurance, consent, moderation and abuse reporting must work before public release.
+Closed technical beta: HTTPS registration with operator-provided beta key, in-memory bearer session and WebSocket matchmaking/text chat are wired to the deployed Worker. Only synthetic adult test profiles are permitted. No payments, public registration, verified age assurance or public launch. Test two devices with different aliases and compatible filters; enter the beta key on device, never in source. The APK contains no beta/admin secret.
 
 ## Build
 GitHub Actions > Build Android preview > artifact CHATORA-signed (requires signing secrets). Locally with JDK 17, Android SDK 35 and Gradle 8.9: `cd android && gradle :app:assembleDebug`.

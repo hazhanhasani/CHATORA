@@ -24,6 +24,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 
 private val Purple = Color(0xFF6C3BFF)
 private val Mint = Color(0xFF00D9B5)
@@ -48,9 +51,24 @@ class MainActivity : ComponentActivity() {
 private fun Chatora() {
     val systemDark = isSystemInDarkTheme()
     var dark by rememberSaveable { mutableStateOf(systemDark) }
-    var page by rememberSaveable { mutableStateOf("خوش‌آمد") }
-    var adult by rememberSaveable { mutableStateOf(false) }
-    var alias by rememberSaveable { mutableStateOf("") }
+    val api = remember { ChatApi() }
+    DisposableEffect(api) { onDispose { api.dispose() } }
+    var page by remember { mutableStateOf("خوش‌آمد") }
+    var adult by remember { mutableStateOf(false) }
+    var alias by remember { mutableStateOf("") }
+    var betaKey by remember { mutableStateOf("") }
+    var profileAge by remember { mutableStateOf("") }
+    var profileGender by remember { mutableStateOf("آقا") }
+    var profileCity by remember { mutableStateOf("") }
+    var profileInterests by remember { mutableStateOf("") }
+    var draft by remember { mutableStateOf("") }
+    var reportReason by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    fun navigate(next: String) {
+        if (page == "چت آنلاین" && next != page) { api.stop(); api.messages.clear(); draft=""; reportReason=""; confirm="" }
+        api.clearError()
+        page=next
+    }
     var ghost by rememberSaveable { mutableStateOf(false) }
     var gender by rememberSaveable { mutableStateOf("همه") }
     var age by rememberSaveable { mutableStateOf("همه بزرگسالان") }
@@ -58,7 +76,7 @@ private fun Chatora() {
     var interest by rememberSaveable { mutableStateOf("") }
     val onboard = page == "خوش‌آمد" || page == "ثبت‌نام"
     BackHandler(enabled = page != "خانه" && page != "خوش‌آمد") {
-        page = if (page == "ثبت‌نام") "خوش‌آمد" else "خانه"
+        if (!api.registering) navigate(if (page == "ثبت‌نام") "خوش‌آمد" else "خانه")
     }
     val colors = if (dark) darkColorScheme(primary = Color(0xFFBDA9FF), secondary = Mint, background = Navy, surface = Color(0xFF211F38), onSurface = Ice)
         else lightColorScheme(primary = Purple, secondary = Color(0xFF007D6E), background = Ice, surface = Color.White, onSurface = Navy)
@@ -69,7 +87,7 @@ private fun Chatora() {
                 bottomBar = {
                     if (!onboard) NavigationBar(containerColor = colors.surface) {
                         tabs.forEachIndexed { index, tab ->
-                            NavigationBarItem(selected = page == tab, onClick = { page = tab },
+                            NavigationBarItem(selected = page == tab, onClick = { navigate(tab) },
                                 icon = { Text(listOf("⌂","▤","♧","◇","◉")[index], fontSize = 23.sp) },
                                 label = { Text(tab, fontSize = 10.sp) })
                         }
@@ -84,10 +102,11 @@ private fun Chatora() {
                             Text("چتورا", fontSize = 23.sp, fontWeight = FontWeight.Bold)
                             Text("CHATORA", fontSize = 11.sp, color = colors.primary)
                         }
-                        if (!onboard) TextButton(onClick = { page = "اعلان‌ها" }) { Text("اعلان‌ها") }
+                        if (!onboard) TextButton(onClick = { navigate("اعلان‌ها") }) { Text("اعلان‌ها") }
                         TextButton(onClick = { dark = !dark }) { Text(if (dark) "☀" else "☾", fontSize = 22.sp) }
                     }
-                    Text("نسخه نمایشی · بدون اتصال به سرور", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                    Text(if (api.signedIn) "نسخه آزمایشی محدود · نشست سرور فعال" else "نسخه آزمایشی محدود · فقط برای تست با داده ساختگی", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                    if (api.error.isNotBlank()) Text(api.error, color = colors.error)
                     when (page) {
                         "خوش‌آمد" -> {
                             Column(Modifier.fillMaxWidth().padding(vertical = 36.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -98,15 +117,26 @@ private fun Chatora() {
                                     Checkbox(checked = adult, onCheckedChange = { adult = it })
                                     Text("۱۸ سال یا بیشتر دارم")
                                 }
-                                Button(onClick = { page = "ثبت‌نام" }, enabled = adult, modifier = Modifier.fillMaxWidth()) { Text("ورود به پیش‌نمایش") }
+                                Button(onClick = { page = "ثبت‌نام" }, enabled = adult, modifier = Modifier.fillMaxWidth()) { Text("ورود به نسخه آزمایشی") }
                                 Text("این تأیید جایگزین احراز سن واقعی نیست.")
                             }
                         }
                         "ثبت‌نام" -> {
-                            Text("پروفایل آزمایشی", style = MaterialTheme.typography.headlineSmall)
-                            OutlinedTextField(alias, { alias = it.take(24) }, label = { Text("نام مستعار آزمایشی") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            Text("اطلاعات واقعی وارد نکنید. این فرم حساب کاربری نمی‌سازد.")
-                            Button(onClick = { page = "خانه" }, enabled = alias.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("ادامه") }
+                            Text("ثبت‌نام آزمایشی", style = MaterialTheme.typography.headlineSmall)
+                            Text("فقط برای تست فنی با اطلاعات ساختگی و توسط افراد بزرگسال. داده‌های آزمایشی در سرور ذخیره می‌شوند.")
+                            OutlinedTextField(betaKey, { betaKey = it.trim().take(256) }, label = { Text("کلید دسترسی آزمایشی") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), enabled = !api.registering)
+                            OutlinedTextField(alias, { alias = it.take(24) }, label = { Text("نام مستعار آزمایشی") }, singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !api.registering)
+                            OutlinedTextField(profileAge, { profileAge=it.take(3) }, label = { Text("سن آزمایشی (۱۸+)") }, singleLine=true, keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number), modifier=Modifier.fillMaxWidth(), enabled=!api.registering)
+                            Text("جنسیت پروفایل آزمایشی")
+                            Choices(listOf("آقا","خانم","دیگر"), profileGender) { if(!api.registering) profileGender=it }
+                            OutlinedTextField(profileCity,{profileCity=it.take(40)},label={Text("شهر آزمایشی (اختیاری)")},modifier=Modifier.fillMaxWidth(),enabled=!api.registering)
+                            OutlinedTextField(profileInterests,{profileInterests=it.take(160)},label={Text("علایق آزمایشی، جدا با ویرگول")},modifier=Modifier.fillMaxWidth(),enabled=!api.registering)
+                            val parsedAge=profileAge.map { it.digitToIntOrNull()?.toString() ?: it.toString() }.joinToString("").toIntOrNull()
+                            Button(onClick = {
+                                api.register(betaKey,alias.trim(),parsedAge ?: 0,when(profileGender){"آقا"->"male";"خانم"->"female";else->"other"},profileCity,profileInterests) { betaKey=""; page="خانه" }
+                            }, enabled = adult && !api.registering && alias.isNotBlank() && betaKey.length>=32 && parsedAge!=null && parsedAge in 18..120, modifier = Modifier.fillMaxWidth()) {
+                                Text(if(api.registering) "در حال ثبت‌نام…" else "ثبت‌نام و اتصال")
+                            }
                         }
                         "خانه" -> {
                             Text("سلام، " + alias, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -139,7 +169,12 @@ private fun Chatora() {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("حالت روح", Modifier.weight(1f)); Switch(ghost, { ghost = it })
                             }
-                            Button(onClick = { page = "پیش‌نمایش چت" }, modifier = Modifier.fillMaxWidth()) { Text("مشاهده طرح چت") }
+                            Button(onClick = {
+                                val bounds=when(age){"۱۸–۲۵"->18 to 25;"۲۶–۳۵"->26 to 35;"۳۶+"->36 to 120;else->18 to 120}
+                                draft=""; reportReason=""; confirm=""
+                                api.start(when(gender){"آقا"->"male";"خانم"->"female";else->"any"},bounds.first,bounds.second,city,interest,ghost)
+                                page="چت آنلاین"
+                            }, enabled=api.signedIn, modifier = Modifier.fillMaxWidth()) { Text("شروع جست‌وجوی واقعی") }
                         }
                         "حالت روح" -> {
                             Text("حالت روح", style = MaterialTheme.typography.headlineSmall)
@@ -149,32 +184,83 @@ private fun Chatora() {
                         }
                         "چت‌ها" -> {
                             Text("چت‌ها", style = MaterialTheme.typography.headlineSmall)
-                            Text("هنوز مکالمه‌ای وجود ندارد.")
-                            Button(onClick = { page = "پیش‌نمایش چت" }) { Text("طرح محیط گفتگو") }
+                            Text("مکالمات ناشناس در این نسخه پس از خروج ذخیره نمی‌شوند.")
+                            Button(onClick = { navigate("جست‌وجوی پیشرفته") }) { Text("مکالمه جدید") }
                         }
-                        "پیش‌نمایش چت" -> {
-                            Text("ناشناس · قطع اتصال", style = MaterialTheme.typography.headlineSmall)
-                            Text("این صفحه فقط طرح رابط است. هیچ مخاطبی متصل نیست.")
-                            Card(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text("پیام‌های مکالمه اینجا ظاهر می‌شوند.")
-                                    OutlinedTextField("", {}, enabled = false, label = { Text("پیام بنویسید…") }, modifier = Modifier.fillMaxWidth())
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(onClick = {}, enabled = false) { Text("تصویر") }
-                                        OutlinedButton(onClick = {}, enabled = false) { Text("ویس") }
-                                        Button(onClick = {}, enabled = false) { Text("ارسال") }
+                        "چت آنلاین" -> {
+                            Text(if(api.peerAlias.isBlank()) "گفت‌وگو با ناشناس" else api.peerAlias, style=MaterialTheme.typography.headlineSmall)
+                            Text(when(api.state){
+                                "connecting"->"در حال اتصال به سرور…"
+                                "waiting"->"در انتظار مخاطب سازگار…"
+                                "matched"->"متصل به مخاطب آزمایشی"
+                                "reported"->"گزارش ثبت شد و مخاطب مسدود شد."
+                                "blocked"->"مخاطب مسدود شد."
+                                "ended"->"مکالمه پایان یافت."
+                                "disconnected"->"ارتباط قطع شد."
+                                else->"اتصال فعال نیست."
+                            },color=colors.primary)
+                            if(api.state in listOf("connecting","waiting")) {
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                                OutlinedButton(onClick={navigate("جست‌وجوی پیشرفته")}){Text("لغو جست‌وجو")}
+                            }
+                            if(api.messages.isNotEmpty()){
+                                api.messages.forEach { line ->
+                                    Row(Modifier.fillMaxWidth(),horizontalArrangement=if(line.mine) Arrangement.Start else Arrangement.End) {
+                                        Surface(shape=RoundedCornerShape(16.dp),color=if(line.mine) colors.primaryContainer else colors.surfaceVariant,modifier=Modifier.widthIn(max=280.dp)){
+                                            Text(line.text,Modifier.padding(12.dp),color=if(line.mine) colors.onPrimaryContainer else colors.onSurfaceVariant)
+                                        }
                                     }
                                 }
                             }
-                            Text("گزارش، مسدودسازی و کشف هویت دوطرفه پس از اتصال واقعی فعال می‌شوند.")
-                            OutlinedButton(onClick = { page = "خانه" }) { Text("خروج از پیش‌نمایش") }
+                            if(api.state=="matched") {
+                                LaunchedEffect(api.sentCount) { if(api.sentCount>0) draft="" }
+                                OutlinedTextField(draft,{draft=it.take(500)},label={Text("پیام")},modifier=Modifier.fillMaxWidth(),enabled=!api.actionPending)
+                                Button(onClick={api.sendText(draft)},enabled=draft.isNotBlank()&&!api.actionPending,modifier=Modifier.fillMaxWidth()){Text("ارسال پیام")}
+                                if(!ghost && api.peerAlias.isBlank()){
+                                    TextButton(onClick={confirm=if(api.revealPending) "لغو نمایش" else "نمایش نام"},enabled=!api.actionPending){
+                                        Text(if(api.revealPending) "لغو رضایت نمایش نام" else "درخواست نمایش نام مستعار")
+                                    }
+                                }
+                                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                    OutlinedButton(onClick={confirm="گزارش"},enabled=!api.actionPending){Text("گزارش")}
+                                    OutlinedButton(onClick={confirm="مسدودسازی"},enabled=!api.actionPending){Text("مسدودسازی")}
+                                }
+                                OutlinedButton(onClick={confirm="پایان"}){Text("پایان مکالمه")}
+                            }
+                            if(api.state !in listOf("matched","connecting","waiting")) {
+                                Button(onClick={navigate("جست‌وجوی پیشرفته")}){Text("جست‌وجوی دوباره")}
+                            }
+                            if(confirm.isNotBlank()) {
+                                AlertDialog(onDismissRequest={confirm="";reportReason=""},title={Text(confirm)},text={
+                                    if(confirm=="گزارش") Column {
+                                        Text("گزارش باعث پایان چت و مسدود شدن مخاطب می‌شود.")
+                                        OutlinedTextField(reportReason,{reportReason=it.take(300)},label={Text("دلیل گزارش")})
+                                    } else Text(when(confirm){
+                                        "نمایش نام"->"در صورت رضایت هر دو طرف، فقط نام مستعار آزمایشی نمایش داده می‌شود."
+                                        "لغو نمایش"->"رضایت نمایش نام را لغو می‌کنید؟"
+                                        "مسدودسازی"->"این مخاطب دیگر به شما متصل نخواهد شد."
+                                        else->"مکالمه را پایان می‌دهید؟"
+                                    })
+                                },confirmButton={TextButton(enabled=confirm!="گزارش"||reportReason.isNotBlank(),onClick={
+                                    when(confirm){
+                                        "گزارش"->api.report(reportReason)
+                                        "مسدودسازی"->api.block()
+                                        "نمایش نام"->api.reveal(true)
+                                        "لغو نمایش"->api.reveal(false)
+                                        "پایان"->navigate("جست‌وجوی پیشرفته")
+                                    }
+                                    confirm="";reportReason=""
+                                }){Text("تأیید")}},dismissButton={TextButton(onClick={confirm="";reportReason=""}){Text("انصراف")}})
+                            }
                         }
                         "پروفایل" -> {
                             Text("پروفایل", style = MaterialTheme.typography.headlineSmall)
-                            OutlinedTextField(alias, { alias = it.take(24) }, label = { Text("نام مستعار آزمایشی") }, modifier = Modifier.fillMaxWidth())
+                            Text("نام مستعار: "+alias)
+                            Text("سن آزمایشی: "+profileAge)
+                            Text("تغییر پروفایل در این نسخه فعال نیست.")
                             Row(verticalAlignment = Alignment.CenterVertically) { Text("حالت تاریک", Modifier.weight(1f)); Switch(dark, { dark = it }) }
-                            Text("امنیت: هیچ حساب یا داده‌ای به سرور ارسال نمی‌شود.")
-                            OutlinedButton(onClick = { alias = ""; adult = false; ghost = false; city = ""; interest = ""; page = "خوش‌آمد" }) { Text("پاک کردن پیش‌نمایش و خروج") }
+                            Text("نشست آزمایشی در حافظه برنامه نگهداری می‌شود؛ بعد از بسته شدن کامل برنامه، ثبت‌نام مجدد لازم است.")
+                            OutlinedButton(onClick = { api.logout(); alias=""; adult=false; ghost=false; city=""; interest=""; betaKey=""; profileAge=""; profileCity=""; profileInterests=""; page="خوش‌آمد" }) { Text("خروج از نشست") }
                         }
                         "فروشگاه" -> {
                             Text("فروشگاه چتورا", style = MaterialTheme.typography.headlineSmall)

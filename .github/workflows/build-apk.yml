@@ -1,8 +1,8 @@
-name: Build Android preview
+name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, chatora-android-stable]
     paths: ['android/**', '.github/workflows/build-apk.yml']
 permissions:
   contents: read

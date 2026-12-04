@@ -24,18 +24,22 @@ private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
 
 internal data class ChatLine(val text: String, val mine: Boolean)
 
-internal class ChatApi {
+internal class ChatApi(context: android.content.Context) {
+    private val store = GuestSession(context.applicationContext)
     private val main = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
         .pingInterval(25, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
-    private var token: String? = null
+    private var token: String? = store.read()
     private var registration: Call? = null
     private var socket: WebSocket? = null
     private var generation = 0
     private var actionId = 0
     private var closed = false
-    var signedIn by mutableStateOf(false); private set
+    var signedIn by mutableStateOf(token != null); private set
+    var verified by mutableStateOf(false); private set
+    var userProfile by mutableStateOf<JSONObject?>(null); private set
+    private var profileCall: Call? = null
     var registering by mutableStateOf(false); private set
     var state by mutableStateOf("idle"); private set
     var error by mutableStateOf(""); private set
@@ -46,14 +50,14 @@ internal class ChatApi {
     val messages = mutableStateListOf<ChatLine>()
 
     private fun explain(code: String): String = when(code) {
-        "unauthorized" -> "کلید آزمایشی یا نشست معتبر نیست."
-        "preview_closed" -> "دسترسی آزمایشی سرور هنوز فعال نیست."
-        "invalid_test_profile" -> "اطلاعات آزمایشی را بررسی کنید."
+        "unauthorized" -> "نشست معتبر نیست."
+        "invalid_profile" -> "اطلاعات پروفایل را بررسی کنید."
+        "age_verification_required" -> "برای شروع چت، ابتدا باید سن شما تأیید شود."
+        "upgrade_required" -> "برای ادامه، چتورا را به‌روزرسانی کنید."
         "rate_limited" -> "کمی آهسته‌تر پیام بفرستید."
         "ghost_mode" -> "در حالت روح، نمایش نام مستعار غیرفعال است."
         "reason_required" -> "دلیل گزارش را وارد کنید."
         "not_matched" -> "مخاطب دیگری متصل نیست."
-        "preview_capacity" -> "ظرفیت آزمایشی سرور تکمیل است."
         "invalid_filters" -> "فیلترهای جست‌وجو نامعتبر هستند."
         else -> "ارتباط با سرور برقرار نشد؛ دوباره امتحان کنید."
     }
@@ -63,16 +67,42 @@ internal class ChatApi {
         return explain(if (response.code == 401) "unauthorized" else code)
     }
 
-    fun register(key: String, alias: String, age: Int, gender: String, city: String, interests: String, success: () -> Unit) {
-        if (closed || registering || signedIn) return
-        if (key.length !in 32..256 || key.any { it.code !in 33..126 }) {
-            error = "کلید آزمایشی معتبر وارد کنید."
-            return
-        }
+    fun refreshProfile() {
+        val bearer = token ?: return
+        profileCall?.cancel()
+        val req = Request.Builder().url("$BASE/v1/me").header("Authorization","Bearer $bearer").build()
+        val request = http.newCall(req)
+        profileCall = request
+        request.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                main.post { if (!closed && profileCall === call) { profileCall=null; error=explain("") } }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                val status = response.code
+                val profile = response.use { r ->
+                    if (r.isSuccessful) runCatching { JSONObject(r.body?.string().orEmpty()).getJSONObject("profile") }.getOrNull() else null
+                }
+                main.post {
+                    if (!closed && profileCall === call && token == bearer) {
+                        profileCall=null
+                        if (status == 401) {
+                            store.clear(); stop(); messages.clear(); token=null
+                            signedIn=false; verified=false; userProfile=null; error=explain("unauthorized")
+                        } else if (profile != null) {
+                            userProfile=profile; verified=profile.optInt("age_verified")==1; error=""
+                        } else error=explain("")
+                    }
+                }
+            }
+        })
+    }
+
+    fun register(alias: String, age: Int, gender: String, city: String, interests: String, adult: Boolean, rules: Boolean, success: () -> Unit) {
+        if (closed || registering || signedIn || !adult || !rules) return
         error = ""; registering = true
         val data = JSONObject().put("alias",alias).put("age",age).put("gender",gender)
-            .put("city",city).put("interests",interests.replace('،', ',')).put("adultConfirmed",true).put("testOnly",true)
-        val req = Request.Builder().url("$BASE/v1/register").header("X-Beta-Key",key)
+            .put("city",city).put("interests",interests.replace('،', ',')).put("adultConfirmed",adult).put("rulesAccepted",rules)
+        val req = Request.Builder().url("$BASE/v1/guest/register")
             .post(data.toString().toRequestBody(JSON_TYPE)).build()
         val call = http.newCall(req)
         registration = call
@@ -93,7 +123,10 @@ internal class ChatApi {
                         registration=null; registering=false
                         token=result.first; error=result.second
                         signedIn=token!=null
-                        if (signedIn) success()
+                        if (signedIn) {
+                            token?.let { if (!store.write(it)) error="ذخیرهٔ امن نشست روی این گوشی ممکن نشد." }
+                            success(); refreshProfile()
+                        }
                     }
                 }
             }
@@ -102,6 +135,7 @@ internal class ChatApi {
 
     fun start(gender: String, minAge: Int, maxAge: Int, city: String, interest: String, ghost: Boolean) {
         val bearer = token ?: return
+        if (!verified) { error=explain("age_verification_required"); return }
         stop()
         messages.clear(); peerAlias=""; revealPending=false; actionPending=false
         state="connecting"; error=""
@@ -183,7 +217,8 @@ internal class ChatApi {
     fun logout() {
         stop(); messages.clear(); error=""
         val bearer=token
-        token=null; signedIn=false
+        token=null; signedIn=false; verified=false; userProfile=null; store.clear()
+        profileCall?.cancel(); profileCall=null
         if (bearer!=null) {
             val req=Request.Builder().url("$BASE/v1/logout").header("Authorization","Bearer $bearer")
                 .post("{}".toRequestBody(JSON_TYPE)).build()
@@ -195,7 +230,7 @@ internal class ChatApi {
     }
 
     fun dispose() {
-        closed=true; registration?.cancel(); registration=null
+        closed=true; registration?.cancel(); registration=null; profileCall?.cancel(); profileCall=null
         stop(); token=null; signedIn=false; messages.clear()
         main.removeCallbacksAndMessages(null)
     }

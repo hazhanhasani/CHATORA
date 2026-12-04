@@ -13,4 +13,7 @@ Android Kotlin / Compose; Cloudflare Workers + Durable Objects + D1; R2 for medi
 Offline UI prototype. No live chat, authentication, payment or server is deployed. Do not enter real personal data. Age assurance, consent, moderation and abuse reporting must work before public release.
 
 ## Build
-GitHub Actions > Build Android preview > artifact CHATORA-debug. Locally with JDK 17, Android SDK 35 and Gradle 8.9: `cd android && gradle :app:assembleDebug`.
+GitHub Actions > Build Android preview > artifact CHATORA-signed (requires signing secrets). Locally with JDK 17, Android SDK 35 and Gradle 8.9: `cd android && gradle :app:assembleDebug`.
+
+## APK signing
+Keep application ID com.chatora.app stable. CI uses its workflow run number as versionCode and signs with the fixed chatora key after compiling an unsigned release. Configure Actions secrets CHATORA_KEYSTORE_BASE64 and CHATORA_KEYSTORE_PASSWORD. Never commit private keys or passwords. The public SHA-256 certificate fingerprint is eb071145d08826779f7c26d44b419f12a6beb24c21927a90f0c12b5c0dd92d2e. Builds reject different keys. Preserve the workflow run number sequence and private key across releases. Local debug builds use a different key and are not update-compatible with signed releases.

@@ -48,8 +48,7 @@ internal class ChatoraUpdates(private val context: Context) {
     private fun readRelease(json: JSONObject): ChatoraRelease? {
         check(!json.optBoolean("draft") && !json.optBoolean("prerelease"))
         val tag = json.getString("tag_name")
-        val version = Regex("android-v[0-9]+[.][0-9]+[.][0-9]+-([1-9][0-9]{0,8})").matchEntire(tag)
-            ?.groupValues?.get(1)?.toLongOrNull() ?: return null
+        val version = ChatoraUpdateStatus.releaseCode(tag) ?: error("Unknown release channel")
         if (version <= installedCode()) return null
         val assets = json.getJSONArray("assets")
         for (i in 0 until assets.length()) {
@@ -69,14 +68,17 @@ internal class ChatoraUpdates(private val context: Context) {
         if (busy) return
         val request = Request.Builder().url(RELEASES).header("Accept", "application/vnd.github+json").build()
         run(request, { response ->
-            val update = if (response.code == 404) null else {
-                check(response.isSuccessful)
+            val published = ChatoraUpdateStatus.hasPublishedChannel(response.code)
+            val update = if (!published) null else {
                 val body = response.body ?: error("No response")
                 val data = body.source()
                 check(!data.request(256L * 1024))
                 readRelease(JSONObject(data.readUtf8()))
             }
-            val apply: () -> Unit = { release=update; message=if (update == null && manual) "به‌روزرسانی جدیدی منتشر نشده است." else "" }
+            val apply: () -> Unit = {
+                release=update
+                message=if (update == null && manual) ChatoraUpdateStatus.noUpdateMessage(published) else ""
+            }
             apply
         }, if (manual) "بررسی به‌روزرسانی ممکن نشد." else "")
     }
@@ -122,10 +124,13 @@ internal class ChatoraUpdates(private val context: Context) {
                 throw e
             }
             val launch: () -> Unit = {
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", apk)
-                val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                message=if (runCatching { context.startActivity(intent) }.isSuccess)
+                val handedOff = runCatching {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", apk)
+                    val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    context.startActivity(intent)
+                }.isSuccess
+                message=if (handedOff)
                     "نصب را در پنجرهٔ اندروید تأیید کنید." else "برنامهٔ نصب اندروید باز نشد."
             }
             launch

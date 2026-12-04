@@ -33,7 +33,7 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Build unsigned release
-        run: gradle --no-daemon :app:assembleRelease :app:lintRelease -PchatoraVersionCode="$GITHUB_RUN_NUMBER"
+        run: gradle --no-daemon :app:assembleRelease :app:lintRelease :app:testReleaseUnitTest -PchatoraVersionCode="$GITHUB_RUN_NUMBER"
         working-directory: android
       - name: Sign and verify APK
         env:

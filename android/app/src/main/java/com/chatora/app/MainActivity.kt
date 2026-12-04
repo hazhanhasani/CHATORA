@@ -54,6 +54,9 @@ private fun Chatora() {
     val systemDark = isSystemInDarkTheme()
     var dark by rememberSaveable { mutableStateOf(systemDark) }
     val context = LocalContext.current
+    val currentVersion = remember(context) {
+        runCatching { context.packageManager.getPackageInfo(context.packageName,0).versionName }.getOrNull()
+    }
     val api = remember(context) { ChatApi(context) }
     val updates = remember(context) { ChatoraUpdates(context) }
     DisposableEffect(updates) { onDispose { updates.close() } }
@@ -328,6 +331,7 @@ private fun Chatora() {
                         }
                         "پروفایل" -> {
                             Text("پروفایل", style = MaterialTheme.typography.headlineSmall)
+                            currentVersion?.let { Text("نسخهٔ چتورا: " + it, style = MaterialTheme.typography.bodySmall) }
                             Text("نام مستعار: "+effectiveAlias)
                             Text("سن: "+(api.userProfile?.optString("age") ?: profileAge))
                             Text("تغییر پروفایل در این نسخه فعال نیست.")

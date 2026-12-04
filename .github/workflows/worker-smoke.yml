@@ -1,0 +1,24 @@
+name: Check CHATORA Worker
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['worker/**', '.github/workflows/worker-smoke.yml']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate module syntax
+        run: node --input-type=module --check < worker/src/index.js
+      - name: Check deployed service
+        run: |
+          set -euo pipefail
+          url='https://chatora-api.hazhanhasani4268.workers.dev'
+          curl --retry 4 --retry-delay 3 --fail --silent --show-error --max-time 15 "$url/health" | jq -e '.service == "CHATORA" and .database == "ready" and .realtime == "ready" and .mode == "closed-technical-preview"'
+          status="$(curl --silent --show-error --max-time 15 -o /dev/null -w '%{http_code}' "$url/v1/me")"
+          test "$status" = 401 || test "$status" = 503

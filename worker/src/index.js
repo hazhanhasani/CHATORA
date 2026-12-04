@@ -23,13 +23,13 @@ async function body(req) {
 }
 async function session(env,hashValue) {
   if(!/^[a-f0-9]{64}$/.test(hashValue||""))return null;
-  return env.DB.prepare("SELECT u.id,u.alias,u.age,u.gender,u.city,u.interests,s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.banned=0 AND u.age>=18").bind(hashValue,now()).first();
+  return env.DB.prepare("SELECT u.id,u.alias,u.age,u.gender,u.city,u.interests,u.account_kind,u.age_verified,s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.banned=0 AND u.age>=18").bind(hashValue,now()).first();
 }
 async function auth(req,env) {
   const match=/^Bearer ([a-f0-9]{64})$/.exec(req.headers.get("Authorization")||"");
   if(!match)return null;const h=await hash(match[1]);const user=await session(env,h);return user?{user,h}:null;
 }
-function hub(env){return env.CHAT.get(env.CHAT.idFromName("closed-preview-v1"));}
+function hub(env,kind="guest"){return env.CHAT.get(env.CHAT.idFromName(kind==="legacy"?"closed-preview-v1":"adult-guest-v1"));}
 function validGender(g){return ["female","male","other"].includes(g);}
 function filters(b){
   const min=b.minAge===undefined?18:Number(b.minAge),max=b.maxAge===undefined?120:Number(b.maxAge);
@@ -44,10 +44,31 @@ export default {async fetch(req,env){
     if((path==="/"||path==="/health")&&method==="GET"){
       const row=await env.DB.prepare("SELECT version FROM schema_versions ORDER BY version DESC LIMIT 1").first();
       const doResponse=await hub(env).fetch("https://internal/health");
-      return json({service:"CHATORA",version:"0.1.0",mode:"closed-technical-preview",database:row?.version===1?"ready":"not_ready",realtime:doResponse.ok?"ready":"not_ready"},row?.version===1&&doResponse.ok?200:503);
+      return json({service:"CHATORA",version:"0.2.0",mode:"passwordless-registration",database:row?.version===2?"ready":"not_ready",realtime:doResponse.ok?"ready":"not_ready"},row?.version===2&&doResponse.ok?200:503);
     }
-    // Both secrets must be set by operator. Never distribute them inside the APK.
-    if(!env.BETA_ACCESS_KEY||env.BETA_ACCESS_KEY.length<32||!env.ADMIN_ACCESS_KEY||env.ADMIN_ACCESS_KEY.length<32||env.BETA_ACCESS_KEY===env.ADMIN_ACCESS_KEY) return err("preview_closed",503);
+    // Guest registration is passwordless; chat requires independently verified adult status.
+    if(path==="/v1/guest/register"&&method==="POST"){
+      const ip=req.headers.get("CF-Connecting-IP");if(!ip||!env.ENROLL_LIMIT)return err("service_unavailable",503);
+      const limit=await env.ENROLL_LIMIT.limit({key:ip});if(!limit.success)return err("rate_limited",429);
+      const b=await body(req),alias=clean(b.alias,24),age=Number(b.age),gender=b.gender;
+      if(b.adultConfirmed!==true||b.rulesAccepted!==true||!alias||!Number.isInteger(age)||age<18||age>120||!validGender(gender))return err("invalid_profile");
+      const id=crypto.randomUUID(),raw=token(),h=await hash(raw),created=now(),expires=created+90*86400;
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO users(id,alias,age,gender,city,interests,created_at,account_kind,age_verified) VALUES(?,?,?,?,?,?,?,'guest',0)").bind(id,alias,age,gender,clean(b.city,40),clean(b.interests,160),created),
+        env.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind(h,id,expires)
+      ]);return json({token:raw,expiresAt:expires,userId:id,ageVerified:false},201);
+    }
+    if(path==="/v1/admin/pending-adults"&&method==="GET"){
+      if(!await secretOK(req.headers.get("X-Admin-Key"),env.ADMIN_ACCESS_KEY))return err("unauthorized",401);
+      const r=await env.DB.prepare("SELECT id,alias,age,created_at FROM users WHERE account_kind='guest' AND age_verified=0 AND banned=0 ORDER BY created_at LIMIT 100").all();return json({users:r.results});
+    }
+    if(path==="/v1/admin/verify-adult"&&method==="POST"){
+      if(!await secretOK(req.headers.get("X-Admin-Key"),env.ADMIN_ACCESS_KEY))return err("unauthorized",401);
+      const b=await body(req),id=clean(b.userId,36);
+      if(!id||b.independentAgeCheckCompleted!==true)return err("independent_age_check_required");
+      const r=await env.DB.prepare("UPDATE users SET age_verified=1 WHERE id=? AND account_kind='guest' AND age>=18 AND banned=0").bind(id).run();
+      return json({ok:r.meta.changes===1},r.meta.changes===1?200:404);
+    }
     if(path==="/v1/admin/reports"&&method==="GET"){
       if(!await secretOK(req.headers.get("X-Admin-Key"),env.ADMIN_ACCESS_KEY))return err("unauthorized",401);
       const r=await env.DB.prepare("SELECT id,reporter_id,target_id,reason,evidence,created_at,status FROM reports WHERE status='pending' ORDER BY created_at DESC LIMIT 100").all();return json({reports:r.results});
@@ -56,29 +77,21 @@ export default {async fetch(req,env){
       if(!await secretOK(req.headers.get("X-Admin-Key"),env.ADMIN_ACCESS_KEY))return err("unauthorized",401);
       const b=await body(req),id=clean(b.userId,36);if(!id)return err("invalid_user");
       await env.DB.batch([env.DB.prepare("UPDATE users SET banned=1 WHERE id=?").bind(id),env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(id)]);
-      await hub(env).fetch("https://internal/revoke",{method:"POST",body:id});return json({ok:true});
+      await Promise.all([hub(env).fetch("https://internal/revoke",{method:"POST",body:id}),hub(env,"legacy").fetch("https://internal/revoke",{method:"POST",body:id})]);return json({ok:true});
     }
-    if(path==="/v1/register"&&method==="POST"){
-      if(!await secretOK(req.headers.get("X-Beta-Key"),env.BETA_ACCESS_KEY))return err("unauthorized",401);
-      const b=await body(req),alias=clean(b.alias,24),age=Number(b.age),gender=b.gender;
-      if(b.adultConfirmed!==true||b.testOnly!==true||!alias||!Number.isInteger(age)||age<18||age>120||!validGender(gender))return err("invalid_test_profile");
-      const id=crypto.randomUUID(),raw=token(),h=await hash(raw),created=now();
-      await env.DB.batch([
-        env.DB.prepare("INSERT INTO users(id,alias,age,gender,city,interests,created_at) VALUES(?,?,?,?,?,?,?)").bind(id,alias,age,gender,clean(b.city,40),clean(b.interests,160),created),
-        env.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind(h,id,created+TTL)
-      ]);return json({token:raw,expiresAt:created+TTL,userId:id},201);
-    }
+    if(path==="/v1/register"&&method==="POST")return err("upgrade_required",426);
     if(!path.startsWith("/v1/"))return err("not_found",404);
     const a=await auth(req,env);if(!a)return err("unauthorized",401);
     if(path==="/v1/me"&&method==="GET")return json({profile:a.user});
     if(path==="/v1/logout"&&method==="POST"){
       await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?").bind(a.h).run();
-      await hub(env).fetch("https://internal/revoke",{method:"POST",body:a.user.id});return json({ok:true});
+      await hub(env,a.user.account_kind).fetch("https://internal/revoke",{method:"POST",body:a.user.id});return json({ok:true});
     }
     if(path==="/v1/chat"&&method==="GET"){
+      if(a.user.account_kind!=="guest"||a.user.age_verified!==1)return err("age_verification_required",403);
       if(req.headers.get("Upgrade")?.toLowerCase()!=="websocket")return err("websocket_required",426);
       const h=new Headers();h.set("Upgrade","websocket");h.set("X-Session-Hash",a.h);
-      return hub(env).fetch("https://internal/socket",{headers:h});
+      return hub(env,a.user.account_kind).fetch("https://internal/socket",{headers:h});
     }
     return err("not_found",404);
   }catch(e){if(e instanceof SyntaxError||["invalid_json","body_too_large"].includes(e?.message))return err("invalid_request");return err("service_unavailable",503);}
@@ -91,7 +104,7 @@ export class ChatHub {
   save(ws,a){ws.serializeAttachment(a);}
   send(ws,msg){try{if(ws.readyState===1)ws.send(JSON.stringify(msg));}catch{}}
   find(id){return this.ctx.getWebSockets("u:"+id).find(ws=>ws.readyState===1)||null;}
-  async authorized(a){return a&&await session(this.env,a.h);}
+  async authorized(a){const u=a&&await session(this.env,a.h);return u?.account_kind==="guest"&&u.age_verified===1?u:null;}
   async isBlocked(a,b){return !!await this.env.DB.prepare("SELECT 1 FROM blocks WHERE (user_id=? AND blocked_id=?) OR (user_id=? AND blocked_id=?) LIMIT 1").bind(a,b,b,a).first();}
   detach(ws,a){
     if(!a)return;
@@ -107,12 +120,12 @@ export class ChatHub {
     });
     if(path!=="/socket"||req.headers.get("Upgrade")?.toLowerCase()!=="websocket")return err("not_found",404);
     return this.serial(async()=>{
-      const h=req.headers.get("X-Session-Hash"),u=await session(this.env,h);if(!u)return err("unauthorized",401);
+      const h=req.headers.get("X-Session-Hash"),u=await session(this.env,h);if(!u||u.account_kind!=="guest"||u.age_verified!==1)return err("unauthorized",401);
       const existing=this.find(u.id);if(existing){this.detach(existing,this.read(existing));existing.close(1008,"replaced");}
       if(this.ctx.getWebSockets().filter(s=>s.readyState===1).length>=100)return err("preview_capacity",503);
       const pair=new WebSocketPair(),client=pair[0],server=pair[1];this.ctx.acceptWebSocket(server,["u:"+u.id]);
       this.save(server,{id:u.id,h,waiting:false,peer:null,reveal:false,last:0,ghost:false});
-      this.send(server,{type:"ready",mode:"closed-preview"});
+      this.send(server,{type:"ready",mode:"adult-guest"});
       return new Response(null,{status:101,webSocket:client});
     });
   }

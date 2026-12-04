@@ -1,0 +1,3 @@
+ALTER TABLE users ADD COLUMN account_kind TEXT NOT NULL DEFAULT 'legacy';
+ALTER TABLE users ADD COLUMN age_verified INTEGER NOT NULL DEFAULT 0;
+INSERT OR IGNORE INTO schema_versions VALUES(2,unixepoch());

@@ -19,6 +19,6 @@ jobs:
         run: |
           set -euo pipefail
           url='https://chatora-api.hazhanhasani4268.workers.dev'
-          curl --retry 4 --retry-delay 3 --fail --silent --show-error --max-time 15 "$url/health" | jq -e '.service == "CHATORA" and .database == "ready" and .realtime == "ready" and .mode == "closed-technical-preview"'
+          curl --retry 4 --retry-delay 3 --fail --silent --show-error --max-time 15 "$url/health" | jq -e '.service == "CHATORA" and .database == "ready" and .realtime == "ready" and .mode == "passwordless-registration"'
           status="$(curl --silent --show-error --max-time 15 -o /dev/null -w '%{http_code}' "$url/v1/me")"
           test "$status" = 401 || test "$status" = 503
